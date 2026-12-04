@@ -261,6 +261,111 @@ except Exception as erro:
 
 
 # ==========================================================
+# INDICADORES DE QUALIDADE DOS DADOS
+# ==========================================================
+
+# Os indicadores abaixo utilizam o dataset completo,
+# sem aplicar os filtros selecionados na barra lateral.
+
+# ----------------------------------------------------------
+# COMPLETUDE
+# ----------------------------------------------------------
+
+dados_qualidade = df.replace(r"^\s*$", pd.NA, regex=True)
+
+dados_qualidade = dados_qualidade.replace(
+    ["UNKNOWN", "Unknown", "unknown", "N/A", "n/a"],
+    pd.NA
+)
+
+total_registros = len(df)
+total_colunas = len(df.columns)
+total_celulas = dados_qualidade.shape[0] * dados_qualidade.shape[1]
+
+total_ausentes = int(dados_qualidade.isna().sum().sum())
+
+completude_geral = (
+    (1 - total_ausentes / total_celulas) * 100
+    if total_celulas else 0
+)
+
+completude_colunas = (
+    (1 - dados_qualidade.isna().mean()) * 100
+).sort_values().round(2)
+
+duplicatas = int(df.duplicated().sum())
+
+
+# ----------------------------------------------------------
+# CONSISTÊNCIA DOS CAMPOS NUMÉRICOS
+# ----------------------------------------------------------
+
+valores_ausentes = ["", "UNKNOWN", "N/A", "NA", "NONE", "NAN"]
+
+
+def limpar_serie(serie):
+    return serie.astype("string").str.strip().str.upper().replace(
+        valores_ausentes,
+        pd.NA
+    )
+
+
+regras_numericas = {
+    "Score": (0, 10),
+    "Scored By": (0, None),
+    "Rank": (1, None),
+    "Popularity": (1, None),
+    "Members": (0, None),
+    "Favorites": (0, None),
+    "Episodes": (1, None),
+    "anime_id": (1, None),
+}
+
+resultados_consistencia = []
+
+for coluna, (minimo, maximo) in regras_numericas.items():
+
+    if coluna not in df.columns:
+        continue
+
+    original = limpar_serie(df[coluna])
+    valores = pd.to_numeric(original, errors="coerce")
+
+    preenchidos = original.notna()
+    nao_numericos = preenchidos & valores.isna()
+
+    invalidos = nao_numericos.copy()
+
+    if minimo is not None:
+        invalidos |= valores.notna() & (valores < minimo)
+
+    if maximo is not None:
+        invalidos |= valores.notna() & (valores > maximo)
+
+    resultados_consistencia.append({
+        "Campo": coluna,
+        "Valores preenchidos": int(preenchidos.sum()),
+        "Valores inválidos": int(invalidos.sum()),
+    })
+
+
+tabela_consistencia = pd.DataFrame(resultados_consistencia)
+
+total_verificados = int(
+    tabela_consistencia["Valores preenchidos"].sum()
+)
+
+total_invalidos = int(
+    tabela_consistencia["Valores inválidos"].sum()
+)
+
+consistencia_geral = (
+    (1 - total_invalidos / total_verificados) * 100
+    if total_verificados else 0
+)
+
+
+# ==========================================================
 # SIDEBAR
 # ==========================================================
 
@@ -304,6 +409,7 @@ pagina = st.sidebar.radio(
         "Ranking de animes",
         "Análise de gêneros",
         "Exploração dos dados",
+        "Qualidade dos dados",
     ],
     label_visibility="collapsed",
 )
@@ -346,7 +452,12 @@ nota_minima = st.sidebar.slider(
     format="%.1f",
 )
 
-st.sidebar.caption("Os filtros são aplicados em todas as páginas.")
+st.sidebar.caption("Os filtros são aplicados nas páginas de exploração.")
+
+
+# ==========================================================
+# APLICACAO DOS FILTROS
+# ==========================================================
 
 df_filtrado = df.copy()
 
@@ -359,9 +470,12 @@ df_filtrado = df_filtrado[
 ]
 
 if generos_selecionados:
+
     padrao_generos = "|".join(
         pd.Series(generos_selecionados).str.replace(
-            r"([.*+?^${}()|[\]\\])", r"\\\1", regex=True
+            r"([.*+?^${}()|[\]\\])",
+            r"\\\1",
+            regex=True
         )
     )
 
@@ -374,6 +488,8 @@ if generos_selecionados:
         )
     ]
 
+
+# ==========================================================
 # CABECALHO
 # ==========================================================
 
@@ -389,27 +505,41 @@ st.markdown(
 
 
 # ==========================================================
-# INDICADORES
+# INDICADORES GERAIS
 # ==========================================================
 
-col1, col2, col3, col4 = st.columns(4)
+# A página de qualidade possui indicadores próprios,
+# calculados sobre todo o dataset.
 
-total_animes = len(df_filtrado)
-nota_media = df_filtrado["Score"].mean()
-total_tipos = df_filtrado["Type"].nunique()
-total_generos = len({
-    genero.strip()
-    for lista in df_filtrado["Genres"].dropna()
-    for genero in str(lista).split(",")
-    if genero.strip() and genero.strip().upper() != "UNKNOWN"
-})
+if pagina != "Qualidade dos dados":
 
-col1.metric("ANIMES ANALISADOS", f"{total_animes:,}".replace(",", "."))
-col2.metric("NOTA MÉDIA", f"{nota_media:.2f}" if pd.notna(nota_media) else "—")
-col3.metric("TIPOS IDENTIFICADOS", total_tipos)
-col4.metric("GÊNEROS IDENTIFICADOS", total_generos)
+    col1, col2, col3, col4 = st.columns(4)
 
-st.divider()
+    total_animes = len(df_filtrado)
+    nota_media = df_filtrado["Score"].mean()
+    total_tipos = df_filtrado["Type"].nunique()
+
+    total_generos = len({
+        genero.strip()
+        for lista in df_filtrado["Genres"].dropna()
+        for genero in str(lista).split(",")
+        if genero.strip() and genero.strip().upper() != "UNKNOWN"
+    })
+
+    col1.metric(
+        "ANIMES ANALISADOS",
+        f"{total_animes:,}".replace(",", ".")
+    )
+
+    col2.metric(
+        "NOTA MÉDIA",
+        f"{nota_media:.2f}" if pd.notna(nota_media) else "—"
+    )
+
+    col3.metric("TIPOS IDENTIFICADOS", total_tipos)
+    col4.metric("GÊNEROS IDENTIFICADOS", total_generos)
+
+    st.divider()
 
 
 # ==========================================================
@@ -424,6 +554,7 @@ if pagina == "Visão geral":
     esquerda, direita = st.columns(2)
 
     with esquerda:
+
         dados_notas = df_filtrado.dropna(subset=["Score"])
 
         fig_notas = px.histogram(
@@ -446,6 +577,7 @@ if pagina == "Visão geral":
         st.plotly_chart(fig_notas, use_container_width=True)
 
     with direita:
+
         dados_tipos = (
             df_filtrado["Type"]
             .value_counts()
@@ -470,9 +602,10 @@ if pagina == "Visão geral":
 
         st.plotly_chart(fig_tipos, use_container_width=True)
 
-    
     st.markdown("### Animes em destaque")
-    st.caption("Os 10 títulos com as maiores notas dentro dos filtros selecionados.")
+    st.caption(
+        "Os 10 títulos com as maiores notas dentro dos filtros selecionados."
+    )
 
     top_animes = (
         df_filtrado.dropna(subset=["Score"])
@@ -481,13 +614,15 @@ if pagina == "Visão geral":
         .reset_index(drop=True)
     )
 
-    # Galeria de capas
     for inicio in range(0, len(top_animes), 4):
+
         linha = top_animes.iloc[inicio:inicio + 4]
         colunas = st.columns(4)
 
         for coluna, (_, anime) in zip(colunas, linha.iterrows()):
+
             with coluna:
+
                 with st.container(border=True):
 
                     imagem = anime.get("Image URL")
@@ -518,15 +653,16 @@ if pagina == "Visão geral":
                         )
 
 
-
-    # ==========================================================
+# ==========================================================
 # PAGINA: RANKING
 # ==========================================================
 
 elif pagina == "Ranking de animes":
 
     st.markdown("### Ranking de animes")
-    st.caption("Classificação dos títulos pelas notas registradas no dataset.")
+    st.caption(
+        "Classificação dos títulos pelas notas registradas no dataset."
+    )
 
     quantidade = st.selectbox(
         "Quantidade de animes",
@@ -551,7 +687,11 @@ elif pagina == "Ranking de animes":
         title=f"Top {quantidade} animes por nota",
     )
 
-    fig.update_traces(texttemplate="%{text:.2f}", textposition="outside")
+    fig.update_traces(
+        texttemplate="%{text:.2f}",
+        textposition="outside"
+    )
+
     fig.update_layout(
         template="plotly_dark",
         paper_bgcolor="#111c30",
@@ -564,12 +704,52 @@ elif pagina == "Ranking de animes":
 
     st.plotly_chart(fig, use_container_width=True)
 
+    st.markdown("#### Ranking com capas dos animes")
+
+    tabela_ranking = (
+        top.sort_values("Score", ascending=False)
+        .copy()
+    )
+
+    # Adiciona as capas ao ranking
+    if "Image URL" in tabela_ranking.columns:
+        tabela_ranking.insert(
+            0,
+            "Capa",
+            tabela_ranking["Image URL"].fillna("")
+        )
+
+    # Seleciona as informações que serão exibidas
+    colunas_ranking = [
+        coluna
+        for coluna in [
+            "Capa",
+            "Name",
+            "Score",
+            "Scored By",
+            "Members",
+            "Favorites",
+        ]
+        if coluna in tabela_ranking.columns
+    ]
+
+    tabela_ranking = tabela_ranking[colunas_ranking]
+
+    configuracao_colunas = {}
+
+    if "Capa" in tabela_ranking.columns:
+        configuracao_colunas["Capa"] = st.column_config.ImageColumn(
+            "Capa",
+            help="Imagem de capa do anime",
+            width="small",
+        )
+
     st.dataframe(
-        top.sort_values("Score", ascending=False)[
-            ["Name", "Score", "Scored By", "Members", "Favorites"]
-        ],
+        tabela_ranking,
+        column_config=configuracao_colunas,
         use_container_width=True,
         hide_index=True,
+        row_height=100,
     )
 
 
@@ -580,7 +760,9 @@ elif pagina == "Ranking de animes":
 elif pagina == "Análise de gêneros":
 
     st.markdown("### Análise de gêneros")
-    st.caption("Frequência dos gêneros presentes nos títulos selecionados.")
+    st.caption(
+        "Frequência dos gêneros presentes nos títulos selecionados."
+    )
 
     generos = (
         df_filtrado["Genres"]
@@ -628,7 +810,9 @@ elif pagina == "Análise de gêneros":
 elif pagina == "Exploração dos dados":
 
     st.markdown("### Exploração dos dados")
-    st.caption("Consulte os registros e conheça a estrutura do dataset.")
+    st.caption(
+        "Consulte os registros e conheça a estrutura do dataset."
+    )
 
     st.markdown("#### Prévia dos registros")
 
@@ -653,7 +837,9 @@ elif pagina == "Exploração dos dados":
         hide_index=True,
     )
 
-    csv_exportacao = df_filtrado.to_csv(index=False).encode("utf-8-sig")
+    csv_exportacao = df_filtrado.to_csv(
+        index=False
+    ).encode("utf-8-sig")
 
     st.download_button(
         "Baixar dados filtrados (CSV)",
@@ -664,9 +850,427 @@ elif pagina == "Exploração dos dados":
 
 
 # ==========================================================
+# PAGINA: QUALIDADE DOS DADOS
+# ==========================================================
+
+elif pagina == "Qualidade dos dados":
+
+    st.markdown("### Qualidade dos dados")
+
+    st.caption(
+        "Avaliação da completude, consistência e confiabilidade "
+        "dos registros do dataset."
+    )
+
+    st.info(
+        "Os indicadores desta página consideram os 30.763 registros "
+        "do dataset original. Os filtros da barra lateral não alteram "
+        "esses resultados."
+    )
+
+    # ------------------------------------------------------
+    # INDICADORES PRINCIPAIS
+    # ------------------------------------------------------
+
+    st.markdown("#### Indicadores gerais")
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "COMPLETUDE GERAL",
+        f"{completude_geral:.2f}%"
+    )
+
+    col2.metric(
+        "CONSISTÊNCIA NUMÉRICA",
+        f"{consistencia_geral:.2f}%"
+    )
+
+    col3.metric(
+        "REGISTROS DUPLICADOS",
+        f"{duplicatas:,}".replace(",", ".")
+    )
+
+    col4.metric(
+        "TOTAL DE REGISTROS",
+        f"{total_registros:,}".replace(",", ".")
+    )
+
+    st.divider()
+
+    # ------------------------------------------------------
+    # COMPLETUDE POR COLUNA
+    # ------------------------------------------------------
+
+    st.markdown("#### Completude por atributo")
+
+    st.caption(
+        "Percentual de preenchimento de cada coluna. "
+        "Valores como UNKNOWN e N/A são considerados ausentes."
+    )
+
+    dados_completude = (
+        completude_colunas
+        .rename_axis("Atributo")
+        .reset_index(name="Completude")
+    )
+
+    fig_completude = px.bar(
+        dados_completude,
+        x="Completude",
+        y="Atributo",
+        orientation="h",
+        text="Completude",
+        title="Percentual de preenchimento por coluna",
+        color="Completude",
+        color_continuous_scale="Blues",
+    )
+
+    fig_completude.update_traces(
+        texttemplate="%{text:.2f}%",
+        textposition="outside",
+    )
+
+    fig_completude.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="#111c30",
+        plot_bgcolor="#111c30",
+        xaxis_title="Completude (%)",
+        yaxis_title="",
+        xaxis_range=[0, 115],
+        coloraxis_showscale=False,
+        margin=dict(l=20, r=60, t=55, b=20),
+        height=650,
+    )
+
+    st.plotly_chart(
+        fig_completude,
+        use_container_width=True
+    )
+
+    st.markdown(
+        f"**Informações ausentes:** "
+        f"{total_ausentes:,}".replace(",", ".")
+        + " células de "
+        + f"{total_celulas:,}".replace(",", ".")
+        + " analisadas."
+    )
+
+    st.markdown(
+        f"**Completude geral:** {completude_geral:.2f}%"
+    )
+
+    st.divider()
+
+    # ------------------------------------------------------
+    # CONSISTÊNCIA NUMÉRICA
+    # ------------------------------------------------------
+
+    st.markdown("#### Consistência dos campos numéricos")
+
+    st.caption(
+        "Verificação de valores numéricos conforme regras básicas "
+        "de cada atributo, como limites de nota e valores positivos."
+    )
+
+    tabela_exibicao = tabela_consistencia.copy()
+
+    tabela_exibicao["Percentual válido"] = (
+        (
+            1
+            - tabela_exibicao["Valores inválidos"]
+            / tabela_exibicao["Valores preenchidos"].replace(0, pd.NA)
+        )
+        * 100
+    ).fillna(0).round(2)
+
+    st.dataframe(
+        tabela_exibicao,
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    col1, col2 = st.columns(2)
+
+    col1.metric(
+        "VALORES NUMÉRICOS VERIFICADOS",
+        f"{total_verificados:,}".replace(",", ".")
+    )
+
+    col2.metric(
+        "VALORES FORA DOS CRITÉRIOS",
+        f"{total_invalidos:,}".replace(",", ".")
+    )
+
+    st.caption(
+        "A consistência numérica representa a proporção dos valores "
+        "preenchidos que passaram pelas regras definidas para cada campo. "
+        "Não representa a precisão factual do dataset."
+    )
+
+    st.warning(
+        "Foram encontrados 310 valores fora dos critérios numéricos: "
+        "155 ocorrências em Rank e 155 em Popularity. "
+        "Essas ocorrências estão concentradas nos mesmos 155 registros."
+    )
+
+    st.divider()
+
+    # ------------------------------------------------------
+    # DUPLICIDADE
+    # ------------------------------------------------------
+
+    st.markdown("#### Verificação de duplicidade")
+
+    registros_unicos = total_registros - duplicatas
+
+    col1, col2 = st.columns(2)
+
+    col1.metric(
+        "REGISTROS ÚNICOS",
+        f"{registros_unicos:,}".replace(",", ".")
+    )
+
+    percentual_unicos = (
+        registros_unicos / total_registros * 100
+        if total_registros else 0
+    )
+
+    col2.metric(
+        "REGISTROS SEM DUPLICAÇÃO",
+        f"{percentual_unicos:.2f}%"
+    )
+
+    st.caption(
+        "A verificação considera linhas integralmente duplicadas, "
+        "comparando todos os campos do registro."
+    )
+
+    st.divider()
+
+    # ------------------------------------------------------
+    # VALIDACAO EXTERNA POR AMOSTRAGEM
+    # ------------------------------------------------------
+
+    st.markdown("#### Comparação com referência externa")
+
+    st.caption(
+        "Comparação de uma amostra de registros do dataset com dados "
+        "históricos consultados na API Tenrai."
+    )
+
+    arquivo_amostra_1 = (
+        BASE_DIR
+        / "relatorios_validacao_amostra_1"
+        / "resumo_por_campo.csv"
+    )
+
+    arquivo_amostra_2 = (
+        BASE_DIR
+        / "relatorios_validacao_amostra_2"
+        / "resumo_por_campo.csv"
+    )
+
+    if arquivo_amostra_1.exists() and arquivo_amostra_2.exists():
+
+        try:
+
+            resumo_1 = pd.read_csv(arquivo_amostra_1)
+            resumo_2 = pd.read_csv(arquivo_amostra_2)
+
+            colunas_soma = [
+                "iguais",
+                "diferentes",
+                "ausentes_no_csv",
+                "ausentes_na_api",
+                "ausentes_em_ambos",
+                "consultas_indisponiveis",
+                "valores_comparaveis",
+            ]
+
+            resumo_consolidado = pd.concat(
+                [resumo_1, resumo_2],
+                ignore_index=True
+            )
+
+            resumo_consolidado = (
+                resumo_consolidado
+                .groupby("campo", as_index=False)[colunas_soma]
+                .sum()
+            )
+
+            total_iguais = int(
+                resumo_consolidado["iguais"].sum()
+            )
+
+            total_diferentes = int(
+                resumo_consolidado["diferentes"].sum()
+            )
+
+            total_comparaveis = int(
+                resumo_consolidado["valores_comparaveis"].sum()
+            )
+
+            concordancia = (
+                total_iguais / total_comparaveis * 100
+                if total_comparaveis else 0
+            )
+
+            # Duas amostras de 100 animes cada.
+            total_amostras = 200
+
+            st.markdown("##### Resultado consolidado das amostras")
+
+            col1, col2, col3, col4 = st.columns(4)
+
+            col1.metric(
+                "ANIMES AMOSTRADOS",
+                total_amostras
+            )
+
+            col2.metric(
+                "VALORES COMPARÁVEIS",
+                f"{total_comparaveis:,}".replace(",", ".")
+            )
+
+            col3.metric(
+                "VALORES IGUAIS",
+                f"{total_iguais:,}".replace(",", ".")
+            )
+
+            col4.metric(
+                "CONCORDÂNCIA",
+                f"{concordancia:.2f}%"
+            )
+
+            # Gráfico de concordância por campo.
+
+            resumo_consolidado["Concordância"] = (
+                resumo_consolidado["iguais"]
+                / resumo_consolidado["valores_comparaveis"].replace(
+                    0,
+                    pd.NA
+                )
+                * 100
+            ).fillna(0).round(2)
+
+            fig_concordancia = px.bar(
+                resumo_consolidado.sort_values("Concordância"),
+                x="Concordância",
+                y="campo",
+                orientation="h",
+                text="Concordância",
+                title="Concordância com a referência externa por campo",
+                color="Concordância",
+                color_continuous_scale="Blues",
+            )
+
+            fig_concordancia.update_traces(
+                texttemplate="%{text:.2f}%",
+                textposition="outside",
+            )
+
+            fig_concordancia.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="#111c30",
+                plot_bgcolor="#111c30",
+                xaxis_title="Concordância (%)",
+                yaxis_title="",
+                xaxis_range=[0, 115],
+                coloraxis_showscale=False,
+                margin=dict(l=20, r=60, t=55, b=20),
+            )
+
+            st.plotly_chart(
+                fig_concordancia,
+                use_container_width=True
+            )
+
+            # Tabela detalhada.
+
+            st.markdown("##### Detalhamento por atributo")
+
+            tabela_api = resumo_consolidado.rename(
+                columns={
+                    "campo": "Campo",
+                    "iguais": "Valores iguais",
+                    "diferentes": "Valores diferentes",
+                    "ausentes_no_csv": "Ausentes no CSV",
+                    "ausentes_na_api": "Ausentes na API",
+                    "ausentes_em_ambos": "Ausentes em ambos",
+                    "consultas_indisponiveis": "Consultas indisponíveis",
+                    "valores_comparaveis": "Valores comparáveis",
+                    "Concordância": "Concordância (%)",
+                }
+            )
+
+            st.dataframe(
+                tabela_api,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.info(
+                f"Nas duas amostras, foram encontrados "
+                f"{total_iguais:,} valores iguais e "
+                f"{total_diferentes:,} valores diferentes, "
+                f"entre {total_comparaveis:,} comparações válidas. "
+                f"A concordância combinada foi de {concordancia:.2f}%."
+            )
+
+            st.warning(
+                "A API Tenrai foi utilizada como referência externa "
+                "histórica, e não como fonte oficial. A concordância "
+                "indica semelhança com os dados consultados naquela "
+                "referência e naquele período; não representa uma "
+                "medida absoluta de precisão do dataset."
+            )
+
+        except Exception as erro:
+
+            st.error(
+                "Não foi possível carregar os relatórios de validação: "
+                f"{erro}"
+            )
+
+    else:
+
+        st.warning(
+            "Relatórios de validação não encontrados. "
+            "Verifique se as pastas "
+            "'relatorios_validacao_amostra_1' e "
+            "'relatorios_validacao_amostra_2' estão no mesmo diretório "
+            "do app.py."
+        )
+
+    st.divider()
+
+    # ------------------------------------------------------
+    # RESUMO
+    # ------------------------------------------------------
+
+    st.markdown("#### Resumo da avaliação")
+
+    st.write(
+        f"""
+        - **Completude:** {completude_geral:.2f}% das células estão preenchidas.
+        - **Consistência numérica:** {consistencia_geral:.2f}% dos valores
+          numéricos preenchidos passaram pelos critérios definidos.
+        - **Duplicidade:** {duplicatas} registros integralmente duplicados.
+        - **Registros analisados:** {total_registros:,}.
+        """.replace(",", ".")
+    )
+
+    st.caption(
+        "Os indicadores avaliam aspectos diferentes da qualidade dos dados. "
+        "Completude, consistência e concordância externa não devem ser "
+        "interpretadas como uma única medida de precisão."
+    )
+
+
+# ==========================================================
 # RODAPE
 # ==========================================================
 
 st.divider()
 st.caption("ANIME DATASET | Projeto de Mineração de Dados")
-
